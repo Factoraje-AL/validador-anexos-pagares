@@ -138,7 +138,94 @@
     return f;
   }
 
-  const COLS = ['B', 'C', 'D', 'E'];
+  /* ===== Buró de Crédito → hoja "Detalle de Pasivos" (sin IA: el reporte de Buró es un PDF digital con formato fijo) =====
+     `lineas` es el texto del reporte, una cadena por renglón visual. Cada crédito empieza en el renglón de encabezados
+     "Apertura … Original … Insoluto" y termina donde empieza el siguiente. Solo se toman los CRÉDITOS FINANCIEROS ABIERTOS. */
+  const RE_FECHA = /\b\d{2}\/\d{2}\/\d{4}\b/g, RE_MONTO = /\$\s?[\d,]+(?:\.\d+)?/g;
+  const pesos = s => Number(s.replace(/[$,\s]/g, ''));
+  const INSTITUCIONES = ['OTRAS FINANCIERAS', 'ARRENDADORA', 'BANCO', 'COMERCIAL', 'FACTORAJE', 'GOBIERNO', 'SOFOM', 'UNION DE CREDITO', 'UNIÓN DE CRÉDITO', 'FONDOS Y FIDEICOMISOS', 'SERVICIOS'];
+  function parseBuro(lineas) {
+    const L = lineas.map(s => String(s).replace(/\u00a0/g, ' ')), creditos = [];
+    let seccion = '', empresa = '', resumen = null;
+    const esEncabezado = s => /Apertura/.test(s) && /Original/.test(s) && /Insoluto/.test(s);
+    for (let i = 0; i < L.length; i++) {
+      const s = L[i];
+      const sec = s.match(/INFORMACI[ÓO]N CREDITICIA\s*\|\s*(.+?)\s*$/); if (sec) seccion = sec[1].trim().toUpperCase();
+      if (!empresa) { const e = s.match(/Persona (?:Moral|F[ií]sica[^ ]*)\s{2,}(.+?)(?:\s{2,}|$)/); if (e && !/^RFC|Clave/.test(e[1])) empresa = e[1].trim(); }
+      if (!resumen && /^\s*TOTAL:/.test(s)) { const n = s.match(/TOTAL:\s+(\d+)/), mo = s.match(RE_MONTO); if (n && mo && mo.length >= 2) resumen = { abiertas: Number(n[1]), original: pesos(mo[0]), vigente: pesos(mo[1]) }; }
+      if (!esEncabezado(s)) continue;
+      let j = i + 1; const blk = [];
+      while (j < L.length && !esEncabezado(L[j]) && !/INFORMACI[ÓO]N CREDITICIA\s*\|/.test(L[j]) && blk.length < 14) { if (L[j].trim()) blk.push(L[j]); j++; }
+      const c = { seccion, contrato: s.split('Apertura')[0].trim(), institucion: '', producto: '', apertura: null, original: 0, insoluto: 0, vigente: null, plazoDias: 0 };
+      let trasVigente = false;
+      for (const x of blk) {
+        const f = x.match(RE_FECHA) || [], mo = x.match(RE_MONTO) || [];
+        if (!c.apertura && f.length && mo.length >= 3) {
+          c.apertura = f[0]; c.original = pesos(mo[0]); c.insoluto = pesos(mo[1]);
+          const antes = x.split(f[0])[0].trim(); if (antes) c.institucion = antes;
+        } else if (/Actualizado|[ÚU]ltimo Pago/.test(x)) {
+          const p = x.split(/\s{2,}(?:Actualizado|[ÚU]ltimo Pago)|(?:Actualizado|[ÚU]ltimo Pago)/)[0].trim(); if (p) c.producto = p;
+          trasVigente = /Vigente/.test(x);
+        } else if (trasVigente && c.vigente == null && mo.length) { c.vigente = pesos(mo[0]); }
+        const pl = x.match(/Plazo:\s*(\d+)/); if (pl) c.plazoDias = Number(pl[1]);
+      }
+      if (!c.institucion) { const t = blk.join(' ').toUpperCase(); c.institucion = INSTITUCIONES.find(k => t.includes(k)) || ''; }
+      if (c.vigente == null) c.vigente = c.insoluto;
+      if (c.apertura) creditos.push(c);
+    }
+    return { empresa, resumen, creditos, abiertos: creditos.filter(c => /FINANCIEROS ABIERTOS/.test(c.seccion)) };
+  }
+
+  const titulo = s => String(s || '').toLowerCase().replace(/(^|\s)\S/g, a => a.toUpperCase());
+  /* Criterio de los analistas, tomado de los estudios terminados:
+     - Tipo y detalle según el producto del Buró. Tarjetas, líneas de crédito y factoraje son revolventes y renovables.
+     - Monto en miles: el original para créditos, arrendamientos y factoraje; el saldo (el mayor entre vigente e insoluto) para tarjetas y líneas.
+     - Plazo en meses = días del Buró / 30. Tasa 15% y residual 0% (el Buró no los informa). */
+  function filaPasivo(c) {
+    const p = String(c.producto || '').toUpperCase();
+    let tipo = 'Simple', detalle = 'Simple', renovable = 'N/A';
+    if (/ARREN/.test(p)) { tipo = 'Arrendamiento'; detalle = 'Arr. Puro'; }
+    else if (/AUTOMOTRIZ/.test(p)) detalle = 'Automotriz';
+    else if (/T\.?\s*CRED|TARJETA/.test(p)) { tipo = 'Revolvente'; detalle = 'Tarjeta de Crédito'; renovable = 'Sí'; }
+    else if (/L[ÍI]NEA|REVOLV|FACTORAJE/.test(p)) { tipo = 'Revolvente'; detalle = 'Línea de Crédito'; renovable = 'Sí'; }
+    const [d, mm, y] = c.apertura.split('/').map(Number), factoraje = /FACTORAJE/.test(p);
+    return { institucion: titulo(c.institucion), tipo, detalle, renovable, fecha: c.apertura, fechaSerial: serial(y, mm, d),
+      plazoDias: c.plazoDias || 0, plazo: (c.plazoDias || 0) / 30, monto: round2((tipo === 'Revolvente' && !factoraje ? Math.max(c.vigente || 0, c.insoluto || 0) : c.original) / 10) / 100,
+      tasa: 0.15, residual: 0, producto: c.producto, contrato: c.contrato };
+  }
+  const ORDEN_TIPO = { Simple: 0, Arrendamiento: 1, Revolvente: 2 };
+  function filasPasivos(abiertos) {
+    return abiertos.map(filaPasivo).sort((a, b) => (ORDEN_TIPO[a.tipo] - ORDEN_TIPO[b.tipo]) || (a.fechaSerial - b.fechaSerial));
+  }
+  function comprobarBuro(buro) {
+    const out = [], r = buro.resumen, a = buro.abiertos;
+    if (!a.length) return [{ id: 'buro', titulo: 'Créditos abiertos', ok: false, detalle: 'No se encontraron créditos financieros abiertos en el archivo. ¿Es un Reporte de Buró de Crédito?' }];
+    if (r) {
+      const orig = a.reduce((t, c) => t + c.original, 0), fmt = n => Number(n).toLocaleString('es-MX');
+      out.push({ id: 'buro_n', titulo: 'Número de créditos abiertos', ok: a.length === r.abiertas, detalle: 'Leídos ' + a.length + ' · Resumen del Buró ' + r.abiertas });
+      out.push({ id: 'buro_orig', titulo: 'Suma de montos originales', ok: Math.abs(orig - r.original) <= Math.max(5, a.length), detalle: 'Leído $' + fmt(orig) + ' · Resumen del Buró $' + fmt(r.original) });
+    }
+    return out;
+  }
+  const xmlEsc = s => String(s).replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  const FILA_PASIVO_1 = 8, FILA_PASIVO_N = 98;
+  /* Escribe las filas en "Detalle de Pasivos": solo las celdas de captura A–G e I–L. H, M y el calendario de pagos son fórmulas y no se tocan. */
+  function escribirPasivos(x, filas) {
+    if (filas.length > FILA_PASIVO_N - FILA_PASIVO_1 + 1) throw new Error('El Buró trae ' + filas.length + ' créditos abiertos y la hoja Detalle de Pasivos solo admite ' + (FILA_PASIVO_N - FILA_PASIVO_1 + 1) + '.');
+    filas.forEach((f, i) => {
+      const r = FILA_PASIVO_1 + i;
+      const celdas = { A: ['s', f.institucion], B: ['s', f.tipo], C: ['s', f.detalle], D: ['s', f.renovable], E: ['s', 'N/A'], F: ['s', 'N/A'], G: ['n', f.fechaSerial],
+        I: f.plazoDias % 30 === 0 ? ['n', f.plazoDias / 30] : ['f', f.plazoDias + '/30'], J: ['n', f.monto], K: ['n', f.tasa], L: ['n', f.residual] };
+      for (const col in celdas) {
+        const ref = col + r, [t, v] = celdas[col], re = new RegExp('<c r="' + ref + '"( s="\\d+")?/>');
+        if (!re.test(x)) throw new Error('La celda ' + ref + ' de Detalle de Pasivos no está vacía en la plantilla; no se modificó nada.');
+        x = x.replace(re, (_, s) => '<c r="' + ref + '"' + (s || '') + (t === 's' ? ' t="inlineStr"><is><t>' + xmlEsc(v) + '</t></is>' : t === 'f' ? '><f>' + v + '</f>' : '><v>' + v + '</v>') + '</c>');
+      }
+    });
+    return x;
+  }
+
+  const COLS =['B', 'C', 'D', 'E'];
   const serial = (y, m, d) => Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
 
   /* Plan de celdas: qué se escribe en cada celda de Datos. Los periodos van en orden cronológico; el último ocupa E. */
@@ -155,22 +242,29 @@
 
   /* Llena la plantilla. `zip` es una instancia de JSZip ya cargada con la plantilla en blanco.
      Solo reescribe el XML de la hoja Datos (celdas de captura, E5 y E6) y pide a Excel recalcular al abrir. */
-  async function llenar(zip, estudio) {
+  async function llenar(zip, estudio, pasivos) {
     const wb = await zip.file('xl/workbook.xml').async('string');
     const rels = await zip.file('xl/_rels/workbook.xml.rels').async('string');
-    const m = wb.match(/<sheet[^>]*name="Datos"[^>]*r:id="([^"]+)"/);
-    if (!m) throw new Error('La plantilla no tiene una hoja llamada Datos.');
-    const rel = rels.match(new RegExp('<Relationship[^>]*Id="' + m[1] + '"[^>]*Target="([^"]+)"')) || rels.match(new RegExp('<Relationship[^>]*Target="([^"]+)"[^>]*Id="' + m[1] + '"'));
-    const ruta = 'xl/' + rel[1].replace(/^\/?xl\//, '');
+    const rutaDe = nombre => {
+      const m = wb.match(new RegExp('<sheet[^>]*name="' + nombre + '"[^>]*r:id="([^"]+)"'));
+      if (!m) throw new Error('La plantilla no tiene una hoja llamada ' + nombre + '.');
+      const rel = rels.match(new RegExp('<Relationship[^>]*Id="' + m[1] + '"[^>]*Target="([^"]+)"')) || rels.match(new RegExp('<Relationship[^>]*Target="([^"]+)"[^>]*Id="' + m[1] + '"'));
+      return 'xl/' + rel[1].replace(/^\/?xl\//, '');
+    };
+    if (pasivos && pasivos.length) {                      // hoja Detalle de Pasivos (independiente de Datos)
+      const rp = rutaDe('Detalle de Pasivos');
+      zip.file(rp, escribirPasivos(await zip.file(rp).async('string'), pasivos));
+    }
+    const ruta = rutaDe('Datos');
     let x = await zip.file(ruta).async('string');
-    const { celdas, fechaSerial, meses } = plan(estudio);
+    const { celdas, fechaSerial, meses } = estudio ? plan(estudio) : { celdas: {}, fechaSerial: null, meses: null };
 
     for (const ref in celdas) {
       const re = new RegExp('<c r="' + ref + '"( s="\\d+")?(?:/>|><v>[^<]*</v></c>)');
       if (!re.test(x)) throw new Error('La celda ' + ref + ' de la plantilla no es una celda de captura; no se modificó nada.');
       x = x.replace(re, (_, s) => '<c r="' + ref + '"' + (s || '') + '><f>' + celdas[ref] + '</f></c>');
     }
-    for (const [ref, val] of [['E5', fechaSerial], ['E6', meses]]) {
+    for (const [ref, val] of estudio ? [['E5', fechaSerial], ['E6', meses]] : []) {
       const re = new RegExp('(<c r="' + ref + '"[^>]*>)<v>[^<]*</v>');
       if (!re.test(x)) throw new Error('No se encontró la celda ' + ref + ' en la plantilla.');
       x = x.replace(re, '$1<v>' + val + '</v>');
@@ -198,5 +292,5 @@
   /* Normaliza el nombre de una cuenta para buscarla en la memoria del cliente y en el reglamento. */
   const clave = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 
-  return { CATALOGO, POR_FILA, FILAS, TOLERANCIA, valores, totales, comprobar, avisos, formula, plan, llenar, clave, round2 };
+  return { CATALOGO, POR_FILA, FILAS, TOLERANCIA, valores, totales, comprobar, avisos, formula, plan, llenar, clave, round2, parseBuro, filasPasivos, comprobarBuro };
 });

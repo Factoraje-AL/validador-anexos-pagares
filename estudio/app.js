@@ -9,7 +9,7 @@
   const LOCAL = /claude|anthropic|^localhost$|^127\.0\.0\.1$/i.test(location.hostname);
   const MAX_PAGINAS = 80, MAX_DETALLE = 14;
   let sb = null;
-  const state = { archivos: [], paginas: [], estudio: null, actual: 0, plantilla: null, seq: 0, forzar: false };
+  const state = { archivos: [], paginas: [], estudio: null, actual: 0, plantilla: null, seq: 0, forzar: false, buro: null, pasivos: null };
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const money = n => Number(n || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -149,7 +149,11 @@
      si el analista lo pide: la diferencia queda visible en las celdas de cuadre de la propia hoja Datos. */
   const ARITMETICA = id => id === 'balance' || id === 'resultados' || id.startsWith('vs_');
   const fallas = () => state.estudio ? state.estudio.periodos.flatMap(p => revisar(p).filter(c => !c.ok).map(c => c.id)) : ['sin'];
-  const todoOk = () => { const f = fallas(); return !f.length || (state.forzar && f.every(ARITMETICA)); };
+  const buroOk = () => !state.buro || M.comprobarBuro(state.buro).every(c => c.ok);
+  const todoOk = () => {
+    if (!state.estudio) return !!state.pasivos && buroOk();              // solo Buró: se puede generar solo con Detalle de Pasivos
+    const f = fallas(); return buroOk() && (!f.length || (state.forzar && f.every(ARITMETICA)));
+  };
   function decidir(claveCuenta, fila, etiqueta) {
     for (const q of state.estudio.periodos) for (const o of q.cuentas) if (M.clave(o.nombre) === claveCuenta) Object.assign(o, { fila, origen: 'tu', confirmado: true, motivo: etiqueta || '' });
   }
@@ -202,6 +206,7 @@
     pintarPreguntas(); pintarChecks();
   }
   function pintarChecks() {
+    if (!state.estudio) { $('generar').disabled = !todoOk(); msg('msg3', state.pasivos ? (buroOk() ? 'Se generará solo la hoja Detalle de Pasivos; Datos queda en blanco.' : 'El Buró no coincide con su propio resumen: revisa el archivo.') : ''); $('forzarrow').hidden = true; return; }
     const est = state.estudio, p = est.periodos[state.actual];
     $('checks').innerHTML = revisar(p).map(c => `<div class="check ${c.ok ? 'ok' : 'no'}"><b>${esc(c.titulo)}</b><small>${esc(c.detalle)}</small></div>`).join('') +
       M.avisos(est.periodos).map(a => `<div class="aviso">${esc(a)}</div>`).join('');
@@ -266,15 +271,62 @@
     $('generar').disabled = true; msg('msg3', 'Generando el archivo…');
     try {
       const zip = await window.JSZip.loadAsync((await plantilla()).slice(0));
-      const bytes = await M.llenar(zip, state.estudio);
-      const a = document.createElement('a'), nombre = (state.estudio.empresa || 'CLIENTE').toUpperCase().replace(/[\\/:*?"<>|]+/g, ' ').trim();
+      const bytes = await M.llenar(zip, state.estudio, state.pasivos);
+      const a = document.createElement('a'), nombre = ((state.estudio && state.estudio.empresa) || (state.buro && state.buro.empresa) || 'CLIENTE').toUpperCase().replace(/[\\/:*?"<>|]+/g, ' ').trim();
       a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       a.download = 'ESTUDIO ' + nombre + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      await recordar(state.estudio);
+      if (state.estudio) await recordar(state.estudio);
       msg('msg3', 'Descargado: ' + a.download + '. Ábrelo en Excel; al abrir recalcula todas las hojas.', 'good');
     } catch (e) { msg('msg3', e.message || String(e), 'bad'); }
     $('generar').disabled = !todoOk();
   });
+
+  /* ---------- Buró de Crédito → Detalle de Pasivos (sin IA) ---------- */
+  /* Reconstruye los renglones visuales del PDF: agrupa los textos por altura y los ordena de izquierda a derecha. */
+  async function lineasPdf(file) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = '../lib/pdf.worker.min.js';
+    const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, out = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const tc = await (await pdf.getPage(n)).getTextContent(), filas = [];
+      for (const it of tc.items) {
+        if (!it.str || !it.str.trim()) continue;
+        const x = it.transform[4], y = it.transform[5];
+        let f = filas.find(r => Math.abs(r.y - y) <= 2.5); if (!f) filas.push(f = { y, items: [] });
+        f.items.push({ x, w: it.width || 0, s: it.str });
+      }
+      filas.sort((a, b) => b.y - a.y);
+      for (const f of filas) {
+        f.items.sort((a, b) => a.x - b.x);
+        let s = '', fin = null;
+        for (const it of f.items) { s += (fin == null ? '' : (it.x - fin > 6 ? '   ' : (it.x - fin > 0.8 ? ' ' : ''))) + it.s; fin = it.x + it.w; }
+        out.push(s);
+      }
+    }
+    return out;
+  }
+  function pintarBuro() {
+    const b = state.buro; $('buro').hidden = !b; $('quitarB').hidden = !b;
+    if (!b) { $('rowsB').innerHTML = ''; return; }
+    $('checksB').innerHTML = M.comprobarBuro(b).map(c => `<div class="check ${c.ok ? 'ok' : 'no'}"><b>${esc(c.titulo)}</b><small>${esc(c.detalle)}</small></div>`).join('');
+    $('rowsB').innerHTML = state.pasivos.map(f => `<tr><td>${esc(f.institucion)}</td><td>${esc(f.tipo)}</td><td>${esc(f.detalle)}</td><td>${esc(f.renovable)}</td><td>${esc(f.fecha)}</td>
+      <td class="n">${f.plazo.toLocaleString('es-MX', { maximumFractionDigits: 2 })}</td><td class="n">${f.monto.toLocaleString('es-MX', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td><td><span class="why">${esc(f.producto)}</span></td></tr>`).join('');
+  }
+  async function cargarBuro(file) {
+    msg('msgB', 'Leyendo el reporte…');
+    try {
+      const b = M.parseBuro(await lineasPdf(file));
+      if (!b.abiertos.length) throw new Error('No encontré créditos financieros abiertos. Revisa que sea el Reporte de Buró de Crédito en PDF, no escaneado.');
+      state.buro = b; state.pasivos = M.filasPasivos(b.abiertos);
+      msg('msgB', (b.empresa ? b.empresa + ': ' : '') + state.pasivos.length + ' créditos abiertos listos para Detalle de Pasivos.', 'good');
+    } catch (e) { state.buro = state.pasivos = null; msg('msgB', e.message || String(e), 'bad'); }
+    pintarBuro(); $('paso3').hidden = !(state.estudio || state.pasivos); pintarChecks();
+  }
+  $('fileB').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) cargarBuro(f); });
+  const dropB = $('dropB');
+  ['dragenter', 'dragover'].forEach(ev => dropB.addEventListener(ev, e => { e.preventDefault(); dropB.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => dropB.addEventListener(ev, e => { e.preventDefault(); dropB.classList.remove('over'); }));
+  dropB.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) cargarBuro(f); });
+  $('quitarB').addEventListener('click', () => { state.buro = state.pasivos = null; msg('msgB', ''); pintarBuro(); $('paso3').hidden = !state.estudio; pintarChecks(); });
 
   /* ---------- ejemplo ficticio (solo en vista previa) ---------- */
   function ejemplo() {

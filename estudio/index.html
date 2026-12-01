@@ -88,6 +88,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
 .check{border:1px solid var(--edge);border-radius:12px;padding:10px 12px;background:var(--glass-2);display:flex;flex-direction:column;gap:2px}
 .check b{font-size:13px;display:flex;gap:8px;align-items:center}
 .check small{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#buro[hidden]{display:none!important}
 .check.ok{border-color:rgba(111,211,154,.4)} .check.ok b::before{content:"✓";color:var(--ok)}
 .check.no{border-color:rgba(255,154,138,.55);background:var(--bad-bg)} .check.no b::before{content:"✕";color:var(--bad)}
 .aviso{border:1px solid rgba(242,169,59,.5);background:var(--warn-bg);color:var(--warn);border-radius:12px;padding:10px 12px;font-size:12.5px}
@@ -175,7 +176,7 @@ body.gated>:not(#gate):not(.glow):not(script){display:none!important}
 
 <main class="wrap">
   <section class="card" id="paso1">
-    <header><span class="step">1</span><h2>Documentos del cliente</h2></header>
+    <header><span class="step">1</span><h2>Estados financieros</h2><p class="sub grow">Llenan la hoja Datos.</p></header>
     <label class="drop" id="drop">
       <span class="big">Suelta aquí los estados financieros</span>
       <span class="sub">PDF digital, escaneado o foto. Puedes subir varios archivos: un año por archivo o todos juntos.</span>
@@ -190,8 +191,23 @@ body.gated>:not(#gate):not(.glow):not(script){display:none!important}
     </div>
   </section>
 
+  <section class="card" id="pasoB">
+    <header><span class="step">2</span><h2>Buró de Crédito</h2><p class="sub grow">Opcional. Llena la hoja Detalle de Pasivos con los créditos financieros abiertos. No usa IA.</p></header>
+    <label class="drop" id="dropB" style="padding:22px 20px">
+      <span class="big" style="font-size:19px">Suelta aquí el Reporte de Buró de Crédito</span>
+      <span class="sub">El PDF tal como se descarga del Buró.</span>
+      <input type="file" id="fileB" accept="application/pdf">
+    </label>
+    <div class="row"><span class="msg grow" id="msgB" role="status"></span><button id="quitarB" type="button" hidden>Quitar Buró</button></div>
+    <div id="buro" hidden style="display:flex;flex-direction:column;gap:12px">
+      <div class="qs" id="checksB" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))"></div>
+      <div class="tblwrap"><table><thead><tr><th>Institución</th><th>Tipo</th><th>Detalle</th><th>Renovable</th><th>Fecha inicial</th><th style="text-align:right">Plazo (meses)</th><th style="text-align:right">Monto (miles)</th><th>Producto en el Buró</th></tr></thead><tbody id="rowsB"></tbody></table></div>
+      <p class="sub">Tasa 15% y residual 0% en todas las filas, como en los estudios anteriores: el Buró no informa la tasa. La fila de "Ajuste" que agregan los analistas no se genera; se captura en Excel.</p>
+    </div>
+  </section>
+
   <section class="card" id="paso2" hidden>
-    <header><span class="step">2</span><h2>Revisión</h2><p class="sub grow">El sitio llenó todo lo que sabe. Aquí solo te pregunta lo que no pudo decidir.</p></header>
+    <header><span class="step">3</span><h2>Revisión</h2><p class="sub grow">El sitio llenó todo lo que sabe. Aquí solo te pregunta lo que no pudo decidir.</p></header>
     <div class="meta">
       <label>Cliente <input id="empresa" type="text"></label>
     </div>
@@ -210,14 +226,14 @@ body.gated>:not(#gate):not(.glow):not(script){display:none!important}
   </section>
 
   <section class="card" id="paso3" hidden>
-    <header><span class="step">3</span><h2>Estudio</h2></header>
+    <header><span class="step">4</span><h2>Estudio</h2></header>
     <div class="row">
-      <button class="primary" id="generar" type="button" disabled>Descargar Estudio con Datos lleno</button>
+      <button class="primary" id="generar" type="button" disabled>Descargar Estudio</button>
       <label class="row" id="tplrow" hidden style="gap:8px"><span class="msg">Plantilla en blanco:</span><input type="file" id="tpl" accept=".xlsx"></label>
       <span class="msg grow" id="msg3" role="status"></span>
     </div>
     <label class="row" id="forzarrow" hidden style="gap:8px"><input type="checkbox" id="forzar" style="width:18px;height:18px"><span class="msg" style="color:var(--warn)">Los estados del cliente no cuadran. Generar de todos modos: la diferencia queda a la vista en las celdas de cuadre de Datos.</span></label>
-    <p class="sub">El archivo es la plantilla oficial con las celdas de captura de Datos, la fecha y los meses del último periodo. Excel recalcula todo al abrirlo.</p>
+    <p class="sub" id="quelleva">El archivo es la plantilla oficial con las hojas que hayas cargado: Datos (estados financieros) y Detalle de Pasivos (Buró). Lo demás no se toca. Excel recalcula todo al abrirlo.</p>
   </section>
 </main>
 
